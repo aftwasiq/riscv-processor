@@ -5,7 +5,7 @@ use ieee.numeric_std.all;
 entity cpu is
     generic (
         PROGRAM_FILE : string := "programs/arithmetic.bin";
-        MEM_BYTES : positive := 2048
+        MEM_BYTES : positive := 65536
     );
     port (
         clk : in std_logic;
@@ -54,13 +54,15 @@ architecture behavioral of cpu is
         return m(addr+3) & m(addr+2) & m(addr+1) & m(addr);
     end function;
 
+
+    
     -- Format decoded RV32I instructions for the simulation transcript.
     function disassemble(inst : std_logic_vector(31 downto 0)) return string is
         variable op : std_logic_vector(6 downto 0);
         variable f3 : std_logic_vector(2 downto 0);
         variable f7 : std_logic_vector(6 downto 0);
         variable rd, rs1, rs2 : natural range 0 to 31;
-        variable imm_i, imm_s, imm_b : signed(31 downto 0);
+        variable imm_i, imm_s, imm_b, imm_j : signed(31 downto 0);
     begin
         op := inst(6 downto 0);
         f3 := inst(14 downto 12);
@@ -79,7 +81,11 @@ architecture behavioral of cpu is
         imm_b(0) := '0';
         imm_b(31 downto 13) := (others => inst(31));
 
+        imm_j := resize(signed(std_logic_vector'(inst(31) & inst(19 downto 12) & inst(20) & inst(30 downto 21) & '0')), 32);
         case op is
+            when "0110111" => return "LUI x" & integer'image(rd) & ", 0x" & to_hstring(inst(31 downto 12));
+            when "1101111" => return "JAL x" & integer'image(rd) & ", " & integer'image(to_integer(imm_j));
+            when "1100111" => return "JALR x" & integer'image(rd) & ", " & integer'image(to_integer(imm_i)) & "(x" & integer'image(rs1) & ")";
             when "0110011" =>
                 case f3 is
                     when "000" =>
@@ -102,6 +108,7 @@ architecture behavioral of cpu is
                 end case;
             when "0010011" =>
                 case f3 is
+                    when "001" => return "SLLI x" & integer'image(rd) & ", x" & integer'image(rs1) & ", " & integer'image(rs2);
                     when "000" => return "ADDI x" & integer'image(rd) & ", x" & integer'image(rs1) & ", " & integer'image(to_integer(imm_i));
                     when "111" => return "ANDI x" & integer'image(rd) & ", x" & integer'image(rs1) & ", " & integer'image(to_integer(imm_i));
                     when "110" => return "ORI x" & integer'image(rd) & ", x" & integer'image(rs1) & ", " & integer'image(to_integer(imm_i));
@@ -111,19 +118,24 @@ architecture behavioral of cpu is
             when "0000011" =>
                 if f3 = "010" then
                     return "LW x" & integer'image(rd) & ", " & integer'image(to_integer(imm_i)) & "(x" & integer'image(rs1) & ")";
+                elsif f3 = "100" then
+                    return "LBU x" & integer'image(rd) & ", " & integer'image(to_integer(imm_i)) & "(x" & integer'image(rs1) & ")";
                 end if;
             when "0100011" =>
                 if f3 = "010" then
                     return "SW x" & integer'image(rs2) & ", " & integer'image(to_integer(imm_s)) & "(x" & integer'image(rs1) & ")";
+                elsif f3 = "000" then
+                    return "SB x" & integer'image(rs2) & ", " & integer'image(to_integer(imm_s)) & "(x" & integer'image(rs1) & ")";
                 end if;
             when "1100011" =>
                 case f3 is
                     when "000" => return "BEQ x" & integer'image(rs1) & ", x" & integer'image(rs2) & ", " & integer'image(to_integer(imm_b));
+                    when "101" => return "BGE x" & integer'image(rs1) & ", x" & integer'image(rs2) & ", " & integer'image(to_integer(imm_b));
                     when "001" => return "BNE x" & integer'image(rs1) & ", x" & integer'image(rs2) & ", " & integer'image(to_integer(imm_b));
                     when others => null;
                 end case;
             when "1110011" =>
-                if inst = x"00100073" then return "EBREAK"; end if;
+                if inst = x"00100073" then return "EBREAK"; elsif inst = x"00000073" then return "ECALL"; end if;
             when others => null;
         end case;
         return "UNKNOWN";
@@ -136,6 +148,9 @@ architecture behavioral of cpu is
     signal current_instruction : std_logic_vector(31 downto 0);
     signal last_result : std_logic_vector(31 downto 0) := (others => '0');
     signal stop : std_logic := '0';
+
+
+
 
     -- alu entity signals
     signal alu_a, alu_b, alu_result : std_logic_vector(31 downto 0) := (others => '0');
@@ -189,6 +204,7 @@ begin
             when "0010011" => -- I type
                 alu_b <= imm_i;
                 case funct3 is
+                    when "001" => alu_op <= "101";  -- SLLI
                     when "000" => alu_op <= "000";  -- ADDI
                     when "111" => alu_op <= "010";  -- ANDI
                     when "110" => alu_op <= "011";  -- ORI
@@ -207,10 +223,10 @@ begin
         variable funct3 : std_logic_vector(2 downto 0);
         variable funct7 : std_logic_vector(6 downto 0);
         variable rd, rs1, rs2 : natural range 0 to 31;
-        variable imm_b : signed(31 downto 0);  
+        variable imm_b, imm_i, imm_j : signed(31 downto 0);  
         variable a, b, value : std_logic_vector(31 downto 0);
         variable next_pc : unsigned(31 downto 0);
-        variable write_rd, store_word, valid : boolean;
+        variable write_rd, store_word, store_byte, valid : boolean;
         variable addr : unsigned(31 downto 0);
     begin
         if rising_edge(clk) then
@@ -236,16 +252,33 @@ begin
                 imm_b(4 downto 1) := signed(instr(11 downto 8));
                 imm_b(0) := '0';
                 imm_b(31 downto 13) := (others => instr(31));
+                imm_i := resize(signed(instr(31 downto 20)), 32);
+                imm_j := resize(signed(std_logic_vector'(instr(31) & instr(19 downto 12) & instr(20) & instr(30 downto 21) & '0')), 32);
                 a := registers(rs1);
                 b := registers(rs2);
                 value := (others => '0');
                 next_pc := pc + 4;
                 write_rd := false;
                 store_word := false;
+                store_byte := false;
                 valid := true;
                 addr := (others => '0');
 
                 case opcode is
+                    when "0110111" => -- LUI
+                        value := instr(31 downto 12) & x"000";
+                        write_rd := true;
+                    when "1101111" => -- JAL
+                        value := std_logic_vector(pc + 4);
+                        write_rd := true;
+                        next_pc := unsigned(signed(pc) + imm_j);
+                    when "1100111" => -- JALR
+                        if funct3 = "000" then
+                            value := std_logic_vector(pc + 4);
+                            write_rd := true;
+                            next_pc := unsigned(signed(a) + imm_i);
+                            next_pc(0) := '0';
+                        else valid := false; end if;
                     when "0110011" => -- R type: result comes from the ALU
                         write_rd := true;
                         value := alu_result;
@@ -259,6 +292,7 @@ begin
                         write_rd := true;
                         value := alu_result;
                         case funct3 is
+                            when "001" => if funct7 /= "0000000" then valid := false; end if;
                             when "000" | "111" | "110" | "100" => null;  
                             when others => valid := false;
                         end case;
@@ -269,6 +303,12 @@ begin
                                 value := word_at(memory, to_integer(addr));
                                 write_rd := true;
                             else valid := false; end if;
+                        elsif funct3 = "100" then -- LBU
+                            addr := unsigned(alu_result);
+                            if addr < to_unsigned(MEM_BYTES, 32) then
+                                value := x"000000" & memory(to_integer(addr));
+                                write_rd := true;
+                            else valid := false; end if;
                         else valid := false; end if;
                     when "0100011" => -- SW
                         if funct3 = "010" then
@@ -277,25 +317,39 @@ begin
                                 store_word := true;
                                 value := b;
                             else valid := false; end if;
+                        elsif funct3 = "000" then -- SB
+                            addr := unsigned(alu_result);
+                            if addr < to_unsigned(MEM_BYTES, 32) then
+                                store_byte := true;
+                                value := b;
+                            else valid := false; end if;
                         else valid := false; end if;
                     when "1100011" => -- BEQ / BNE 
                         case funct3 is
                             when "000" => if a = b then next_pc := unsigned(signed(pc) + imm_b); end if;
                             when "001" => if a /= b then next_pc := unsigned(signed(pc) + imm_b); end if;
+                            when "101" => if signed(a) >= signed(b) then next_pc := unsigned(signed(pc) + imm_b); end if;
                             when others => valid := false;
                         end case;
                     when "1110011" => -- EBREAK: test program termination marker
-                        if instr = x"00100073" then
+                        if instr = x"00100073" or (instr = x"00000073" and registers(17) = x"0000000A") then
                             stop <= '1';
                         else valid := false; end if;
                     when others => valid := false;
                 end case;
 
+                -- RV32I without compressed instructions requires 4-byte alignment.
+                if pc(1 downto 0) /= "00" or pc > to_unsigned(MEM_BYTES - 4, 32) or next_pc(1 downto 0) /= "00" then
+                    valid := false;
+                end if;
                 if not valid then
                     report "Unsupported/invalid instruction at PC=" & to_hstring(std_logic_vector(pc)) & " word=" & to_hstring(instr) severity error;
                     stop <= '1';
                 else
                     if write_rd and rd /= 0 then registers(rd) <= value; end if;
+                    if store_byte then
+                        memory(to_integer(addr)) <= b(7 downto 0);
+                    end if;
                     if store_word then
                         memory(to_integer(addr))   <= b(7 downto 0);
                         memory(to_integer(addr)+1) <= b(15 downto 8);
@@ -303,7 +357,7 @@ begin
                         memory(to_integer(addr)+3) <= b(31 downto 24);
                     end if;
                     last_result <= value;
-                    if instr /= x"00100073" then pc <= next_pc; end if;
+                    if instr /= x"00100073" and instr /= x"00000073" then pc <= next_pc; end if;
                     report "PROGRAM=" & PROGRAM_FILE & " PC=" & to_hstring(std_logic_vector(pc)) & " INST=" & to_hstring(instr) & " ASM=" & disassemble(instr) & " RESULT=" & to_hstring(value) severity note;
                 end if;
             end if;
