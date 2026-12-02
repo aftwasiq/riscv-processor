@@ -6,21 +6,21 @@ import struct
 PROGRAMS = Path(__file__).resolve().parent / "programs"
 PROGRAMS.mkdir(exist_ok=True)
 
-
+#register (ADD x3, x1, x2), funct = specific operations like add
 def r_type(funct7, rs2, rs1, funct3, rd):
     return (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | 0x33
 
-
+#immediate(ADDI x1, x0, 5)
 def i_type(imm, rs1, funct3, rd, opcode=0x13):
     assert -2048 <= imm <= 2047
     return ((imm & 0xFFF) << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
 
-
+# Store (SW x2, 0(x1))
 def s_type(imm, rs2, rs1, funct3=2):
     imm &= 0xFFF
     return ((imm >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | ((imm & 31) << 7) | 0x23
 
-
+#branching (BEQ x2, x3, 8)
 def b_type(offset, rs2, rs1, funct3):
     assert offset % 2 == 0 and -4096 <= offset <= 4094
     imm = offset & 0x1FFF
