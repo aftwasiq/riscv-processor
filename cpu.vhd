@@ -1,11 +1,14 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use std.textio.all;
 
 entity cpu is
     generic (
         PROGRAM_FILE : string := "programs/arithmetic.bin";
-        MEM_BYTES : positive := 65536
+        MEM_BYTES : positive := 65536;
+        TRACE_FILE : string := "";
+        VERBOSE : boolean := true
     );
     port (
         clk : in std_logic;
@@ -228,9 +231,28 @@ begin
         variable next_pc : unsigned(31 downto 0);
         variable write_rd, store_word, store_byte, valid : boolean;
         variable addr : unsigned(31 downto 0);
+        file trace_out : text;
+        variable trace_status : file_open_status;
+        variable trace_open : boolean := false;
+        procedure emit_access(k : character; a : unsigned(31 downto 0)) is
+            variable row_text : line;
+        begin
+            if TRACE_FILE'length > 0 then
+                if not trace_open then
+                    file_open(trace_status, trace_out, TRACE_FILE, write_mode);
+                    assert trace_status = open_ok report "Cannot open trace output: " & TRACE_FILE severity failure;
+                    trace_open := true;
+                end if;
+                write(row_text, k);
+                write(row_text, string'(" "));
+                write(row_text, to_hstring(std_logic_vector(a)));
+                writeline(trace_out, row_text);
+            end if;
+        end procedure;
     begin
         if rising_edge(clk) then
             if reset = '1' then
+                if trace_open then file_close(trace_out); trace_open := false; end if;
                 pc <= (others => '0');
                 registers <= (others => (others => '0'));
                 last_result <= (others => '0');
@@ -346,6 +368,12 @@ begin
                     report "Unsupported/invalid instruction at PC=" & to_hstring(std_logic_vector(pc)) & " word=" & to_hstring(instr) severity error;
                     stop <= '1';
                 else
+                    emit_access('I', pc);
+                    if opcode = "0000011" then emit_access('R', addr); end if;
+                    if store_word or store_byte then emit_access('W', addr); end if;
+                    if instr = x"00100073" or instr = x"00000073" then
+                        if trace_open then file_close(trace_out); trace_open := false; end if;
+                    end if;
                     if write_rd and rd /= 0 then registers(rd) <= value; end if;
                     if store_byte then
                         memory(to_integer(addr)) <= b(7 downto 0);
@@ -358,7 +386,9 @@ begin
                     end if;
                     last_result <= value;
                     if instr /= x"00100073" and instr /= x"00000073" then pc <= next_pc; end if;
+                    if VERBOSE then
                     report "PROGRAM=" & PROGRAM_FILE & " PC=" & to_hstring(std_logic_vector(pc)) & " INST=" & to_hstring(instr) & " ASM=" & disassemble(instr) & " RESULT=" & to_hstring(value) severity note;
+                    end if;
                 end if;
             end if;
         end if;
