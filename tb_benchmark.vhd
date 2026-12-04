@@ -5,7 +5,9 @@ use std.env.all;
 
 entity tb_benchmark is
     generic (PROGRAM_FILE : string := "programs/bench1.bin";
-             MAX_CYCLES : positive := 10000000);
+             MAX_CYCLES : positive := 10000000;
+             TRACE_FILE : string := "";
+             VERBOSE : boolean := true);
 end entity;
 architecture sim of tb_benchmark is
     signal clk : std_logic := '0';
@@ -15,7 +17,7 @@ architecture sim of tb_benchmark is
 begin
     clk <= not clk after 5 ns;
     dut: entity work.cpu
-        generic map(PROGRAM_FILE => PROGRAM_FILE, MEM_BYTES => 65536)
+        generic map(PROGRAM_FILE => PROGRAM_FILE, MEM_BYTES => 65536, TRACE_FILE => TRACE_FILE, VERBOSE => VERBOSE)
         port map(clk => clk, reset => reset, pc_out => pc, instruction_out => inst,
                  result_out => result, halted => halted, debug_reg_select => "10001",
                  debug_reg_data => reg_data, debug_mem_addr => x"00000000", debug_mem_data => mem_data);
